@@ -1,0 +1,79 @@
+name: VM Bootstrap / Deploy / Logs (Bittbridge)
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do on the VM"
+        required: true
+        type: choice
+        options: 
+          - logs
+          - deploy
+          - provision
+          - bootstrap
+        default: logs
+      log_lines:
+        description: "How many journal lines to show"
+        required: true
+        type: number
+        default: 200
+      print_actions_pubkey_only:
+        description: "Print Actions SSH public key and exit"
+        required: true
+        type: boolean
+        default: false
+
+jobs:
+  vm:
+    runs-on: ubuntu-latest
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      VM_PORT: ${{ secrets.VM_PORT || '22' }}
+      VM_SSH_KEY_B64: ${{ secrets.VM_SSH_KEY_B64 }}
+      COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
+      WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
+      SSH_COMMON_OPTS: >-
+        -o BatchMode=yes
+        -o IdentitiesOnly=yes
+        -o StrictHostKeyChecking=no
+        -p ${{ secrets.VM_PORT || '22' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode SSH key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s' "${VM_SSH_KEY_B64}" | base64 -d > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p "${VM_PORT}" -H "${VM_HOST}" >> ~/.ssh/known_hosts
+
+      - name: Print Actions SSH public key
+        run: |
+          ssh-keygen -y -f ~/.ssh/id_rsa > ~/.ssh/actions.pub
+          echo "================================================================"
+          echo "ENSURE THIS KEY IS IN GCP CONSOLE FOR USER: ${{ env.VM_USER }}"
+          cat ~/.ssh/actions.pub
+          echo "================================================================"
+
+      - name: Stop if print_actions_pubkey_only
+        if: ${{ inputs.print_actions_pubkey_only }}
+        run: exit 0
+
+      - name: Bootstrap (System Packages)
+        if: ${{ inputs.action == 'bootstrap' }}
+        run: |
+          ssh ${SSH_COMMON_OPTS} -i ~/.ssh/id_rsa "${VM_USER}@${VM_HOST}" "
+            sudo apt-get update -y && sudo apt-get install -y rsync tmux expect python3-venv python3-pip
+          "
+
+      - name: Provision (Wallets & Environment)
+        if: ${{ inputs.action == 'provision' }}
+        run: |
+          ssh ${SSH_COMMON_OPTS} -i ~/.ssh/id_rsa "${VM_USER}@${VM_HOST}" "
+            mkdir -p ~/bittbridgetest
+            cd ~/bittbridgetest
+            [ ! -d .venv ] && python3 -m venv .venv
+            .venv/bin/pip install --
